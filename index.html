@@ -3,21 +3,21 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dashboard Río Pallina - En Vivo</title>
+    <title>Dashboard Río Pallina - Firebase En Vivo</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@3.x"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+
     <style>
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #0b111a; color: #ecf0f1; text-align: center; margin: 0; padding: 20px; }
         .dashboard { max-width: 1200px; margin: auto; display: flex; flex-direction: column; gap: 20px; }
         h1 { color: #3498db; margin-bottom: 5px; }
-        #status { color: #828282; font-size: 13px; margin-bottom: 15px; }
+        #status { color: #27ae60; font-size: 13px; margin-bottom: 15px; font-weight: bold; }
         
-        /* Gráfico Principal */
         .main-chart-container { background: #121c2c; padding: 20px; border-radius: 12px; border: 1px solid #1f314c; height: 500px; }
         
-        /* Indicadores Pequeños */
         .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
         .card { background: #121c2c; padding: 15px; border-radius: 10px; border: 1px solid #1f314c; border-bottom: 4px solid #1f314c; text-align: center; }
-        .card.active { border-bottom: 4px solid #27ae60; }
         .card.battery { border-bottom: 4px solid #f1c40f; }
         .card-value { font-size: 28px; font-weight: bold; }
         .card-label { text-transform: uppercase; font-size: 0.8em; color: #95a5a6; }
@@ -26,8 +26,8 @@
 </head>
 <body>
     <div class="dashboard">
-        <h1>🛰️ Monitoreo GPRS - Río Pallina</h1>
-        <div id="status">Esperando telemetría del SIM800L...</div>
+        <h1>🛰️ Monitoreo IoT - Río Pallina</h1>
+        <div id="status">Conectando a Firebase...</div>
 
         <div class="main-chart-container">
             <canvas id="multiAxisChart"></canvas>
@@ -39,28 +39,32 @@
                 <div id="batPVal" class="card-value">--</div><span class="card-unit">%</span>
             </div>
             <div class="card">
-                <div class="card-label">Voltaje Batería</div>
+                <div class="card-label">Voltaje Real</div>
                 <div id="batVVal" class="card-value">--</div><span class="card-unit">V</span>
             </div>
             <div class="card">
-                <div class="card-label">Voltaje Sonda pH</div>
+                <div class="card-label">Voltaje Divisor</div>
                 <div id="phVVal" class="card-value">--</div><span class="card-unit">V</span>
             </div>
         </div>
     </div>
 
     <script>
-        // --- CONFIGURACIÓN DE TU WEBHOOK ---
-        // Tu ID: 0acb7618-a7a7-4ad6-a4c2-375347d58695
-        const apiBase = "https://webhook.site/token/a547e008-21cc-4fc1-8b55-cb8707668905";
-        const urlFetch = `${apiBase}/requests?sorting=newest`;
+        // --- 1. CONFIGURACIÓN DE FIREBASE (Tus datos del ESP32) ---
+        const firebaseConfig = {
+            databaseURL: "https://monitoreo-pallina-default-rtdb.firebaseio.com"
+        };
+        
+        // Inicializar Firebase
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
 
-        // --- Configuración Gráfico Multieje (pH y Temp) ---
+        // --- 2. CONFIGURACIÓN DEL GRÁFICO ---
         const ctx = document.getElementById('multiAxisChart').getContext('2d');
         const chart = new Chart(ctx, {
             type: 'line',
             data: {
-                labels: [], // Tiempo aquí
+                labels: [],
                 datasets: [
                     { label: 'pH del Agua', data: [], borderColor: '#3498db', yAxisID: 'yPH', tension: 0.4 },
                     { label: 'Temperatura (°C)', data: [], borderColor: '#e74c3c', yAxisID: 'yTemp', tension: 0.4 }
@@ -72,54 +76,53 @@
                     yPH: { type: 'linear', position: 'left', min: 0, max: 14, title: { display: true, text: 'pH' }, grid: { color: '#243750' } },
                     yTemp: { type: 'linear', position: 'right', min: -10, max: 40, title: { display: true, text: 'Temp (°C)' }, grid: { drawOnChartArea: false } },
                     x: { ticks: { maxTicksLimit: 10 }, grid: { display: false } }
-                },
-                plugins: { legend: { position: 'top' } }
+                }
             }
         });
 
-        async function updateDashboard() {
-            try {
-                const response = await fetch(urlFetch);
-                const result = await response.json();
+        // --- 3. LECTURA EN TIEMPO REAL ---
+        // Referencia a la rama 'lecturas' que creaste en tu código de ESP32
+        const refLecturas = db.ref('lecturas');
+
+        refLecturas.on('value', (snapshot) => {
+            const data = snapshot.val();
+            if (data) {
+                // Extraer valores según tu estructura de Firebase
+                const ph = data.ph.valor;
+                const temp = data.temperatura.valor;
+                const bat_p = data.bateria.porcentaje;
+                const bat_v = data.bateria.voltaje_real;
+                const v_div = data.bateria.voltaje_pin;
+                const horaFull = data.ultima_actualizacion; // Formato "dd/mm/yyyy HH:MM:SS"
                 
-                if (result.data.length > 0) {
-                    const lastData = result.data[0].query; // Los datos exactos
-                    const hora = new Date(result.data[0].created_at).toLocaleTimeString(); // Fecha/Hora precisa
+                // Extraer solo la hora para el gráfico
+                const horaMatch = horaFull.match(/\d{2}:\d{2}:\d{2}/);
+                const hora = horaMatch ? horaMatch[0] : horaFull;
 
-                    // Extraer los 5 valores vitales
-                    const ph = parseFloat(lastData.ph).toFixed(2);
-                    const temp = parseFloat(lastData.temp).toFixed(2);
-                    const bat_p = lastData.bat_p;
-                    const bat_v = parseFloat(lastData.bat_v).toFixed(2);
-                    const ph_v = parseFloat(lastData.ph_v).toFixed(2);
+                // Actualizar tarjetas
+                document.getElementById('batPVal').innerText = bat_p;
+                document.getElementById('batVVal').innerText = bat_v.toFixed(2);
+                document.getElementById('phVVal').innerText = v_div.toFixed(2);
+                document.getElementById('status').innerText = "📡 En línea - Actualizado: " + horaFull;
 
-                    // 1. Actualizar Indicadores Pequeños
-                    document.getElementById('batPVal').innerText = bat_p;
-                    document.getElementById('batVVal').innerText = bat_v;
-                    document.getElementById('phVVal').innerText = ph_v;
-                    document.getElementById('status').innerText = "Última recepción: " + hora;
+                // Actualizar Gráfico
+                if (chart.data.labels[chart.data.labels.length - 1] !== hora) {
+                    chart.data.labels.push(hora);
+                    chart.data.datasets[0].data.push(ph);
+                    chart.data.datasets[1].data.push(temp);
 
-                    // 2. Actualizar Gráfico Principal (Solo si el dato es nuevo)
-                    if (chart.data.labels[chart.data.labels.length - 1] !== hora) {
-                        chart.data.labels.push(hora); // Eje X: Tiempo
-                        chart.data.datasets[0].data.push(ph); // Datos de pH
-                        chart.data.datasets[1].data.push(temp); // Datos de Temperatura
-                        
-                        // Mantener solo 15 puntos visibles
-                        if (chart.data.labels.length > 15) {
-                            chart.data.labels.shift();
-                            chart.data.datasets[0].data.shift();
-                            chart.data.datasets[1].data.shift();
-                        }
-                        chart.update('quiet');
+                    if (chart.data.labels.length > 15) {
+                        chart.data.labels.shift();
+                        chart.data.datasets[0].data.shift();
+                        chart.data.datasets[1].data.shift();
                     }
+                    chart.update('quiet');
                 }
-            } catch (e) { console.error("Error leyendo Webhook", e); }
-        }
-
-        // Revisa datos cada 5 segundos
-        setInterval(updateDashboard, 5000);
-        updateDashboard();
+            }
+        }, (error) => {
+            console.error("Error leyendo Firebase:", error);
+            document.getElementById('status').innerText = "❌ Error de conexión";
+        });
     </script>
 </body>
 </html>
